@@ -1,5 +1,7 @@
 # Integration Assistant
 
+Integration Assistant application for managing company integrations and synchronization.
+
 ## Docker Compose ile calistirma
 
 Tum uygulama bileşenlerini tek komutla ayağa kaldırmak için:
