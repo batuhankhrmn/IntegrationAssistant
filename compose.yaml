@@ -1,0 +1,76 @@
+services:
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: "${SQL_SA_PASSWORD:?Set_SQL_SA_PASSWORD_in_.env}"
+      MSSQL_PID: "Developer"
+    ports:
+      - "1433:1433"
+    volumes:
+      - sqlserver-data:/var/opt/mssql
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P '${SQL_SA_PASSWORD:?Set_SQL_SA_PASSWORD_in_.env}' -Q 'SELECT 1' -C || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
+  mock-api:
+    build:
+      context: .
+      dockerfile: IntegrationAssistant.MockApi/Dockerfile
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ASPNETCORE_URLS: http://+:8080
+    ports:
+      - "5012:8080"
+
+  api:
+    build:
+      context: .
+      dockerfile: IntegrationAssistant.API/Dockerfile
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ASPNETCORE_URLS: http://+:8080
+      ConnectionStrings__DefaultConnection: "Server=sqlserver,1433;Database=IntegrationAssistantDb;User Id=sa;Password=${SQL_SA_PASSWORD:?Set_SQL_SA_PASSWORD_in_.env};TrustServerCertificate=True;"
+      OpenIddict__Issuer: "http://localhost:8080/"
+      OpenIddict__SwaggerClientId: "integration-assistant-swagger"
+      OpenIddict__SwaggerClientSecret: "${INTEGRATION_API_CLIENT_SECRET:?Set_INTEGRATION_API_CLIENT_SECRET_in_.env}"
+      MockApi__BaseUrl: "http://mock-api:8080"
+    ports:
+      - "8080:8080"
+    depends_on:
+      sqlserver:
+        condition: service_healthy
+      mock-api:
+        condition: service_started
+
+  ui:
+    build:
+      context: ./integration-ui
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: http://localhost:8080
+    ports:
+      - "5173:80"
+    depends_on:
+      - api
+
+  mcp:
+    build:
+      context: ./python-mcp
+      dockerfile: Dockerfile
+    environment:
+      INTEGRATION_API_BASE_URL: http://api:8080
+      INTEGRATION_API_CLIENT_ID: integration-assistant-swagger
+      INTEGRATION_API_CLIENT_SECRET: "${INTEGRATION_API_CLIENT_SECRET:?Set_INTEGRATION_API_CLIENT_SECRET_in_.env}"
+      INTEGRATION_API_VERIFY_TLS: "false"
+    stdin_open: true
+    tty: true
+    profiles:
+      - mcp
+    depends_on:
+      - api
+
+volumes:
+  sqlserver-data:

@@ -1,0 +1,6 @@
+@IntegrationAssistant.API_HostAddress = http://localhost:5187
+
+GET {{IntegrationAssistant.API_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###

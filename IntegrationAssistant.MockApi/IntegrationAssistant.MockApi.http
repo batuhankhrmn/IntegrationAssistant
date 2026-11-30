@@ -1,0 +1,6 @@
+@IntegrationAssistant.MockApi_HostAddress = http://localhost:5012
+
+GET {{IntegrationAssistant.MockApi_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###

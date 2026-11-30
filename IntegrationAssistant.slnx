@@ -1,0 +1,7 @@
+<Solution>
+  <Project Path="IntegrationAssistant.API/IntegrationAssistant.API.csproj" />
+  <Project Path="IntegrationAssistant.Application/IntegrationAssistant.Application.csproj" />
+  <Project Path="IntegrationAssistant.Domain/IntegrationAssistant.Domain.csproj" />
+  <Project Path="IntegrationAssistant.Infrastructure/IntegrationAssistant.Infrastructure.csproj" />
+  <Project Path="IntegrationAssistant.MockApi/IntegrationAssistant.MockApi.csproj" />
+</Solution>

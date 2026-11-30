@@ -1,0 +1,16 @@
+**/.env
+**/.env.*
+!**/.env.example
+**/bin/
+**/obj/
+**/node_modules/
+**/dist/
+**/.venv/
+**/venv/
+**/__pycache__/
+**/*.py[cod]
+**/*.egg-info/
+.vscode/*
+!.vscode/extensions.json
+*.user
+*.log
