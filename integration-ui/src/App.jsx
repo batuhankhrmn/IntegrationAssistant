@@ -3,6 +3,20 @@ import './App.css'
 
 const API = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8080'
 
+async function apiRequest(path, token, options = {}, onResponse) {
+  const response = await fetch(`${API}${path}`, {
+    ...options,
+    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}), ...options.headers },
+  })
+  if (response.status === 401 || response.status === 403) throw new Error('Yetki gerekli')
+  if (!response.ok) {
+    const body = await response.json().catch(() => null)
+    throw new Error(body?.message || body?.error || body || `İstek başarısız (${response.status})`)
+  }
+  onResponse?.(response)
+  return response.status === 204 ? null : response.json()
+}
+
 function Icon({ children, className = '' }) {
   return <span className={`icon ${className}`} aria-hidden="true">{children}</span>
 }
@@ -10,6 +24,15 @@ function Icon({ children, className = '' }) {
 function App() {
   const [tab, setTab] = useState('companies')
   const [companies, setCompanies] = useState([])
+  const [totalCompanies, setTotalCompanies] = useState(0)
+  const [highRiskCompanies, setHighRiskCompanies] = useState(0)
+  const [companyPage, setCompanyPage] = useState(1)
+  const [totalCompanyPages, setTotalCompanyPages] = useState(1)
+  const [companyReadInfo, setCompanyReadInfo] = useState(null)
+  const [backends, setBackends] = useState(null)
+  const [searchResults, setSearchResults] = useState(null)
+  const [searchInfo, setSearchInfo] = useState(null)
+  const [searchRevision, setSearchRevision] = useState(0)
   const [jobs, setJobs] = useState([])
   const [errors, setErrors] = useState([])
   const [selectedJob, setSelectedJob] = useState(null)
@@ -29,16 +52,7 @@ function App() {
   const [busy, setBusy] = useState(false)
 
   async function api(path, options = {}) {
-    const response = await fetch(`${API}${path}`, {
-      ...options,
-      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}), ...options.headers },
-    })
-    if (response.status === 401 || response.status === 403) throw new Error('Yetki gerekli')
-    if (!response.ok) {
-      const body = await response.json().catch(() => null)
-      throw new Error(body?.message || body?.error || body || `İstek başarısız (${response.status})`)
-    }
-    return response.status === 204 ? null : response.json()
+    return apiRequest(path, token, options)
   }
 
   async function login(event) {
@@ -68,8 +82,21 @@ function App() {
     window.setTimeout(() => setToast(''), 2600)
   }
 
-  async function loadCompanies() {
-    try { setCompanies(await api('/api/company')) } catch (error) { handleError(error) }
+  async function loadCompanies(page = companyPage) {
+    try {
+      const result = await api(`/api/company/page?page=${page}&pageSize=100`)
+      setCompanies(result.items)
+      setTotalCompanies(result.totalCount)
+      setHighRiskCompanies(result.highRiskCount)
+      setCompanyPage(result.page)
+      setTotalCompanyPages(result.totalPages)
+      setCompanyReadInfo({
+        source: result.dataSource,
+        cacheHit: result.cacheHit,
+        durationMilliseconds: result.durationMilliseconds,
+      })
+      setSearchRevision(revision => revision + 1)
+    } catch (error) { handleError(error) }
   }
   async function loadJobs() {
     try { setJobs(await api('/api/sync/jobs')) } catch (error) { handleError(error) }
@@ -79,7 +106,70 @@ function App() {
     notify(error.message)
   }
 
-  useEffect(() => { loadCompanies(); loadJobs() }, [token])
+  useEffect(() => { loadCompanies(companyPage); loadJobs() }, [token, companyPage])
+  useEffect(() => {
+    let active = true
+    apiRequest('/api/settings/backends', token)
+      .then(settings => { if (active) setBackends(settings) })
+      .catch(error => {
+        if (active) {
+          if (error.message === 'Yetki gerekli') setAuthOpen(true)
+          notify(error.message)
+        }
+      })
+    return () => { active = false }
+  }, [token])
+  useEffect(() => {
+    const query = search.trim()
+    if (!query) return
+
+    let active = true
+    const timer = window.setTimeout(async () => {
+      try {
+        const results = await apiRequest(
+          `/api/search?q=${encodeURIComponent(query)}&limit=100&type=company`,
+          token,
+          {},
+          response => {
+            if (active) {
+              setSearchInfo({
+                backend: response.headers.get('X-Search-Backend'),
+                durationMilliseconds: response.headers.get('X-Search-Duration-Ms'),
+              })
+            }
+          },
+        )
+        if (active) {
+          setSearchResults({
+            query,
+            token,
+            revision: searchRevision,
+            items: results
+              .filter(result => result.documentType === 'company')
+              .map(result => ({
+                id: result.companyId,
+                domain: result.domain,
+                score: result.score,
+                lastSuccessfulSyncAt: result.lastSuccessfulSyncAt,
+              })),
+          })
+        }
+      } catch (error) {
+        if (active) {
+          setSearchResults({ query, token, items: [] })
+          setSearchInfo(null)
+          if (error.message === 'Yetki gerekli') setAuthOpen(true)
+          setToast(error.message)
+          window.setTimeout(() => setToast(''), 2600)
+        }
+      }
+    }, 250)
+
+    return () => {
+      active = false
+      window.clearTimeout(timer)
+    }
+  }, [search, searchRevision, token, backends?.elasticsearchEnabled])
   useEffect(() => {
     if (!selectedJob) return
     api(`/api/sync/jobs/${selectedJob}/errors`).then(setErrors).catch(handleError)
@@ -123,6 +213,27 @@ function App() {
     } catch (error) { handleError(error) }
   }
 
+  async function setBackendEnabled(backend, enabled) {
+    setBusy(true)
+    try {
+      const settings = await api(`/api/settings/backends/${backend}`, {
+        method: 'PUT',
+        body: JSON.stringify({ enabled }),
+      })
+      setBackends(current => ({ ...current, ...settings }))
+      notify(`${backend === 'redis' ? 'Redis' : 'Elasticsearch'} ${enabled ? 'açıldı' : 'kapatıldı'}`)
+      if (backend === 'redis') await loadCompanies(companyPage)
+      if (backend === 'elasticsearch') {
+        setSearchResults(null)
+        setSearchInfo(null)
+      }
+    } catch (error) {
+      handleError(error)
+    } finally {
+      setBusy(false)
+    }
+  }
+
   async function sendChat(event) {
     event.preventDefault()
     if (!prompt.trim()) return
@@ -139,10 +250,12 @@ function App() {
     } finally { setBusy(false) }
   }
 
-  const visibleCompanies = companies.filter(company =>
-    company.domain.toLowerCase().includes(search.toLowerCase())
-  )
-  const highRisk = companies.filter(company => company.score >= 70).length
+  const query = search.trim()
+  const hasSearchResults = searchResults?.query === query
+    && searchResults?.token === token
+    && searchResults?.revision === searchRevision
+  const visibleCompanies = query ? (hasSearchResults ? searchResults.items : []) : companies
+  const searching = query && !hasSearchResults
   const completed = jobs.filter(job => job.status === 'Completed').length
 
   return (
@@ -162,6 +275,9 @@ function App() {
           <button className={tab === 'chat' ? 'active' : ''} onClick={() => setTab('chat')}>
             <Icon>◌</Icon><span>AI Asistan</span>
           </button>
+          <button className={tab === 'backends' ? 'active' : ''} onClick={() => setTab('backends')}>
+            <Icon>⚙</Icon><span>Servis kipleri</span>
+          </button>
         </nav>
         <button className="connection" onClick={() => setAuthOpen(true)}>
           <span className={token ? 'online' : 'offline'}></span>
@@ -173,7 +289,7 @@ function App() {
         <header className="topbar">
           <div>
             <p>Çalışma Alanı</p>
-            <h1>{tab === 'companies' ? 'Şirketler' : tab === 'sync' ? 'Senkronizasyon' : 'AI Asistan'}</h1>
+            <h1>{tab === 'companies' ? 'Şirketler' : tab === 'sync' ? 'Senkronizasyon' : tab === 'backends' ? 'Servis kipleri' : 'AI Asistan'}</h1>
           </div>
           {tab === 'companies' && (
             <button className="primary" onClick={() => setModal({ company: null })}><span>＋</span> Şirket ekle</button>
@@ -186,14 +302,31 @@ function App() {
         {tab === 'companies' && (
           <section className="content">
             <div className="stats">
-              <article><span className="stat-icon green">◫</span><div><small>Toplam şirket</small><strong>{companies.length}</strong></div></article>
-              <article><span className="stat-icon amber">⚠</span><div><small>Yüksek risk</small><strong>{highRisk}</strong></div></article>
+              <article><span className="stat-icon green">◫</span><div><small>Toplam şirket</small><strong>{totalCompanies.toLocaleString('tr-TR')}</strong></div></article>
+              <article><span className="stat-icon amber">⚠</span><div><small>Yüksek risk</small><strong>{highRiskCompanies.toLocaleString('tr-TR')}</strong></div></article>
               <article><span className="stat-icon blue">✓</span><div><small>Tamamlanan iş</small><strong>{completed}</strong></div></article>
             </div>
             <div className="card">
               <div className="card-toolbar">
-                <h2>Şirket listesi</h2>
-                <label className="search"><span>⌕</span><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Şirket ara..." /></label>
+                <div>
+                  <h2>Şirket listesi</h2>
+                  {!query && companyReadInfo && (
+                    <small className="request-info">
+                      Kaynak: {companyReadInfo.source}
+                      {companyReadInfo.cacheHit ? ' (cache hit)' : ''}
+                      {' · '}{companyReadInfo.durationMilliseconds.toFixed(2)} ms
+                    </small>
+                  )}
+                  {query && searchInfo && (
+                    <small className="request-info">
+                      Arama: {searchInfo.backend || 'bilinmiyor'}
+                      {' · '}{searchInfo.durationMilliseconds || '—'} ms
+                      {' · '}{searchResults?.items.length ?? 0} sonuç
+                    </small>
+                  )}
+                </div>
+                <label className="search"><span>⌕</span><input value={search} onChange={event => { setSearch(event.target.value); setSearchResults(null); setSearchInfo(null) }} placeholder="Şirket ara..." /></label>
+                {!query && <button className="secondary refresh-button" onClick={() => loadCompanies(companyPage)}>Yenile</button>}
               </div>
               <div className="table-wrap">
                 <table>
@@ -207,10 +340,29 @@ function App() {
                         <td><div className="row-actions"><button onClick={() => setModal({ company })} title="Düzenle">✎</button><button onClick={() => deleteCompany(company)} title="Sil">⌫</button></div></td>
                       </tr>
                     ))}
-                    {!visibleCompanies.length && <tr><td colSpan="4" className="empty">Kayıt bulunamadı</td></tr>}
+                    {!visibleCompanies.length && <tr><td colSpan="4" className="empty">{searching ? 'Aranıyor...' : 'Kayıt bulunamadı'}</td></tr>}
                   </tbody>
                 </table>
               </div>
+              {!query && (
+                <div className="company-pagination">
+                  <button
+                    className="secondary"
+                    disabled={companyPage <= 1}
+                    onClick={() => setCompanyPage(page => Math.max(1, page - 1))}
+                  >
+                    Önceki
+                  </button>
+                  <span>{companyPage.toLocaleString('tr-TR')} / {totalCompanyPages.toLocaleString('tr-TR')} sayfa</span>
+                  <button
+                    className="secondary"
+                    disabled={companyPage >= totalCompanyPages}
+                    onClick={() => setCompanyPage(page => Math.min(totalCompanyPages, page + 1))}
+                  >
+                    Sonraki
+                  </button>
+                </div>
+              )}
             </div>
           </section>
         )}
@@ -261,6 +413,48 @@ function App() {
                 <input value={prompt} onChange={event => setPrompt(event.target.value)} placeholder="Bir soru sorun..." />
                 <button type="submit" disabled={busy || !prompt.trim()}><span>➤</span></button>
               </form>
+            </div>
+          </section>
+        )}
+
+        {tab === 'backends' && (
+          <section className="content">
+            <p className="backend-intro">Servisleri çalışma sırasında açıp kapatarak sonuçları karşılaştırın. Değişiklik API yeniden başlatılana kadar geçerlidir.</p>
+            <div className="backend-grid">
+              <article className="card backend-card">
+                <div className="backend-card-head">
+                  <span className="stat-icon green">◉</span>
+                  <span className={`backend-status ${backends?.redisEnabled ? 'enabled' : 'disabled'}`}>
+                    {backends ? (backends.redisEnabled ? 'Açık' : 'Kapalı') : 'Yükleniyor'}
+                  </span>
+                </div>
+                <h2>Redis önbelleği</h2>
+                <p>Açıkken şirket sayfaları Redis'te iki dakika önbelleğe alınır. Yenileme satırında cache hit ve süreyi karşılaştırın; kapalıyken SQL Server kullanılır.</p>
+                <button
+                  className={backends?.redisEnabled ? 'secondary' : 'primary'}
+                  disabled={!backends || busy}
+                  onClick={() => setBackendEnabled('redis', !backends.redisEnabled)}
+                >
+                  {busy ? 'Uygulanıyor...' : backends?.redisEnabled ? 'Redis’i kapat' : 'Redis’i aç'}
+                </button>
+              </article>
+              <article className="card backend-card">
+                <div className="backend-card-head">
+                  <span className="stat-icon blue">⌕</span>
+                  <span className={`backend-status ${backends?.elasticsearchEnabled ? 'enabled' : 'disabled'}`}>
+                    {backends ? (backends.elasticsearchEnabled ? 'Açık' : 'Kapalı') : 'Yükleniyor'}
+                  </span>
+                </div>
+                <h2>Elasticsearch araması</h2>
+                <p>Açıkken arama Elasticsearch indeksini, kapalıyken SQL Server'ı kullanır. Şirket aramasını deneyin; kullanılan motor ve süre liste başlığında görünür.</p>
+                <button
+                  className={backends?.elasticsearchEnabled ? 'secondary' : 'primary'}
+                  disabled={!backends || busy}
+                  onClick={() => setBackendEnabled('elasticsearch', !backends.elasticsearchEnabled)}
+                >
+                  {busy ? 'Uygulanıyor...' : backends?.elasticsearchEnabled ? 'Elasticsearch’ü kapat' : 'Elasticsearch’ü aç'}
+                </button>
+              </article>
             </div>
           </section>
         )}

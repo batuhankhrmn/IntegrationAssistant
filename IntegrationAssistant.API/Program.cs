@@ -1,6 +1,8 @@
 using Polly;
 using Polly.Extensions.Http;
 using IntegrationAssistant.Infrastructure.Data;
+using IntegrationAssistant.API.Services;
+using IntegrationAssistant.Application.Services;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
@@ -18,6 +20,29 @@ var issuer = builder.Configuration["OpenIddict:Issuer"]
 builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseSqlServer(builder.Configuration.GetConnectionString("DefaultConnection"))
         .UseOpenIddict());
+
+builder.Services.AddSingleton<BackendFeatureState>();
+builder.Services.AddStackExchangeRedisCache(options =>
+{
+    options.Configuration = builder.Configuration["Redis:ConnectionString"] ?? "localhost:6379";
+    options.InstanceName = "IntegrationAssistant:";
+});
+builder.Services.AddScoped<ICompanyCacheInvalidator, RedisCompanyCacheInvalidator>();
+
+builder.Services.AddHttpClient("Elasticsearch", client =>
+{
+    var url = builder.Configuration["Elasticsearch:Url"] ?? "http://localhost:9200";
+    client.BaseAddress = new Uri($"{url.TrimEnd('/')}/");
+    client.Timeout = TimeSpan.FromSeconds(30);
+});
+builder.Services.AddScoped<ElasticsearchIntegrationSearchIndex>(serviceProvider =>
+    new ElasticsearchIntegrationSearchIndex(
+        serviceProvider.GetRequiredService<IHttpClientFactory>().CreateClient("Elasticsearch"),
+        serviceProvider.GetRequiredService<AppDbContext>(),
+        serviceProvider.GetRequiredService<ILogger<ElasticsearchIntegrationSearchIndex>>()));
+builder.Services.AddScoped<SqlServerIntegrationSearchIndex>();
+builder.Services.AddScoped<IIntegrationSearchIndex, SelectableIntegrationSearchIndex>();
+builder.Services.AddHostedService<ElasticsearchIndexStartupService>();
 
 builder.Services.AddAuthentication(options =>
 {
@@ -101,7 +126,8 @@ builder.Services.AddCors(options =>
     options.AddPolicy("ReactUi", policy =>
         policy.WithOrigins("http://localhost:5173", "http://localhost:8081", "http://localhost")
             .AllowAnyHeader()
-            .AllowAnyMethod());
+            .AllowAnyMethod()
+            .WithExposedHeaders("X-Search-Backend", "X-Search-Duration-Ms"));
 });
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(options =>

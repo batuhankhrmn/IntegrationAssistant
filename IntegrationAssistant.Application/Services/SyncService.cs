@@ -8,12 +8,21 @@ public class SyncService : ISyncService
     private readonly IProviderService _providerService;
     private readonly ICompanyRepository _companyRepo;
     private readonly ISyncJobRepository _jobRepo;
+    private readonly ICompanyCacheInvalidator _cacheInvalidator;
+    private readonly IIntegrationSearchIndex _searchIndex;
 
-    public SyncService(IProviderService providerService, ICompanyRepository companyRepo, ISyncJobRepository jobRepo)
+    public SyncService(
+        IProviderService providerService,
+        ICompanyRepository companyRepo,
+        ISyncJobRepository jobRepo,
+        ICompanyCacheInvalidator cacheInvalidator,
+        IIntegrationSearchIndex searchIndex)
     {
         _providerService = providerService;
         _companyRepo = companyRepo;
         _jobRepo = jobRepo;
+        _cacheInvalidator = cacheInvalidator;
+        _searchIndex = searchIndex;
     }
 
     public async Task RunSyncAsync()
@@ -73,6 +82,11 @@ public class SyncService : ISyncService
             job.Status = "Completed";
             job.FinishedAt = DateTime.UtcNow;
             await _jobRepo.UpdateJobAsync(job);
+            if (job.UpdatedCount > 0)
+            {
+                await _cacheInvalidator.InvalidateAsync();
+            }
+            await _searchIndex.IndexSyncResultsAsync(job.JobResults);
         }
         catch (Exception ex)
         {
@@ -80,6 +94,11 @@ public class SyncService : ISyncService
             job.FinishedAt = DateTime.UtcNow;
             job.JobResults.Add(new SyncJobResult { Outcome = "Failed", ErrorSummary = ex.Message });
             await _jobRepo.UpdateJobAsync(job);
+            if (job.UpdatedCount > 0)
+            {
+                await _cacheInvalidator.InvalidateAsync();
+            }
+            await _searchIndex.IndexSyncResultsAsync(job.JobResults);
         }
     }
 }
